@@ -258,7 +258,7 @@ def calc_images(subject, atlas_properties, image_template, worklog, volume_expor
         A nested lazy-map structure that contains the 3D images for each of the relevant atlases
         and properties.
     '''
-    from neuropythy import image_clear
+    from neuropythy import image_clear, image_copy
     # parse the image template
     if not volume_export:
         return {'atlas_images': {}, 'image_template_object': None}
@@ -272,11 +272,19 @@ def calc_images(subject, atlas_properties, image_template, worklog, volume_expor
         if image_template in subject.images: 
             image_template = subject.images[image_template]
         else:
-            try: image_template = ny.load(image_template, to='image')
+            try: image_template = nyio.load(image_template, to='image')
             except Exception: image_template = None
     if image_template is None:
         raise ValueError('Could not load or find image template: %s' % (image_template,))
     image_template = image_clear(image_template)
+    # The default templates (brain, ribbon, original) are integer images; writing interpolated
+    # real-valued properties (angle, eccen, sigma) into them truncates the values, so those
+    # properties get a float32 copy of the template instead.
+    if np.issubdtype(np.asarray(image_template.dataobj).dtype, np.inexact):
+        float_template = image_template
+    else:
+        float_template = image_copy(
+            image_template, dataobj=np.zeros(image_template.shape, dtype=np.float32))
     # having the image template, make the addresses:
     hemis = list(six.iterkeys(next(six.itervalues(next(six.itervalues(atlas_properties))))))
     addr = pimms.lmap({h: curry(lambda h: subject.hemis[h].image_address(image_template), h)
@@ -296,8 +304,10 @@ def calc_images(subject, atlas_properties, image_template, worklog, volume_expor
             nframe = np.shape(idat[0])[0]
             if len(image_template.shape) < 4 or image_template.shape[-1] != nframe:
                 lm = False
-        im = subject.cortex_to_image(idat, image_template, hemi=(lk, rk), address=aa,
-                                     layered_matrix=lm)
+        inexact = any(d is not None and np.issubdtype(np.asarray(d).dtype, np.inexact)
+                      for d in idat)
+        im = subject.cortex_to_image(idat, float_template if inexact else image_template,
+                                     hemi=(lk, rk), address=aa, layered_matrix=lm)
         return im
     ims = {atl: {v: pimms.lmap({m: curry(_make_images, vd, m) for m in six.iterkeys(hd)})
                  for (v,vd) in six.iteritems(pps)
